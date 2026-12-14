@@ -11,6 +11,9 @@ log = logging.getLogger("ticketing.worker")
 
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    # httpx INFO logs full request URLs; keep secrets (API keys in query/headers) out of the console.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
     log.info("worker started")
     while True:
         started = time.monotonic()

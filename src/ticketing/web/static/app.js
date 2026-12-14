@@ -32,4 +32,23 @@ document.addEventListener("DOMContentLoaded", () => {
       if (t) t.textContent = o && o.dataset.team ? "Handled by team " + o.dataset.team : ""; };
     typeSel.addEventListener("change", show); show();
   }
+  // Intake review: create-ticket dialog filters types by selected project.
+  document.querySelectorAll("select[data-create-project]").forEach((projSel) => {
+    const mid = projSel.dataset.createProject;
+    const typeSel = document.querySelector(`select[data-create-types="${mid}"]`);
+    if (!typeSel) return;
+    const sync = () => {
+      const pid = projSel.value;
+      let keep = false;
+      Array.from(typeSel.options).forEach((opt) => {
+        if (!opt.value) { opt.hidden = false; return; }
+        const match = !pid || opt.dataset.project === pid;
+        opt.hidden = !match;
+        if (match && opt.selected) keep = true;
+      });
+      if (!keep) typeSel.value = "";
+    };
+    projSel.addEventListener("change", sync);
+    sync();
+  });
 });

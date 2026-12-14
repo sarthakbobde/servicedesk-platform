@@ -83,7 +83,7 @@ def run_due_jobs(session_factory, limit: int = 100, worker_id: str | None = None
 def _load_modules():
     # Importing registers handlers and sweeps.
     from . import tickets, routing  # noqa: F401
-    for name in ("sla", "escalation", "channels"):
+    for name in ("sla", "escalation", "channels", "intake_ingest", "intake_engine"):
         try:
             __import__(f"ticketing.services.{name}")
         except ModuleNotFoundError as e:  # modules of later phases

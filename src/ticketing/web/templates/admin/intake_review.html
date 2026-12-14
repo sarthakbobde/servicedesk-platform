@@ -1,0 +1,120 @@
+{% extends "base.html" %}
+{% from "macros.html" import csrf_field with context %}
+{% from "icons.html" import icon %}
+{% block title %}Intake review{% endblock %}
+{% block crumbs %}Admin / Intake review{% endblock %}
+{% block content %}
+<div class="page-head"><div><h1>Intake review</h1>
+<p class="muted">NEEDS_REVIEW, FAILED and AWAITING_INFO messages, plus MANUAL ticket assessment flags.</p></div></div>
+{% if counts %}
+<div class="grid">{% for k,v in counts.items() %}<div class="tile"><span class="n">{{ v }}</span><span class="l">{{ k }}</span></div>{% endfor %}</div>
+{% endif %}
+<h2>Review queue</h2>
+{% if rows %}<div class="tablewrap"><table><thead><tr>
+<th>ID</th><th>Status</th><th>Reason</th><th>From</th><th>Subject</th><th>Received</th><th>Actions</th>
+</tr></thead><tbody>
+{% for m in rows %}<tr>
+  <td>{{ m.id }}</td>
+  <td>{{ m.status }}</td>
+  <td class="muted">{% if m.review_reason %}{{ m.review_reason|replace('_', ' ')|lower }}{% elif m.status == 'AWAITING_INFO' %}missing fields{% elif m.status == 'FAILED' %}failed{% else %}<span class="faint">-</span>{% endif %}</td>
+  <td>{{ m.sender_display_name or '' }} &lt;{{ m.sender_email or '' }}&gt;</td>
+  <td>{{ m.subject or '' }}</td>
+  <td>{{ m.received_at|dt if m.received_at else '' }}</td>
+  <td class="actions-cell">
+    <div class="row-actions" role="group" aria-label="Message {{ m.id }} actions">
+      <div class="group" role="group" aria-label="Inspect">
+        <button type="button" class="iconbtn" data-open="dlg-body-{{ m.id }}" title="View body" aria-label="View body">{{ icon('message', 16) }}</button>
+        <button type="button" class="iconbtn" data-open="dlg-extracted-{{ m.id }}" title="View extracted fields" aria-label="View extracted fields">{{ icon('list', 16) }}</button>
+        <button type="button" class="iconbtn" data-open="dlg-missing-{{ m.id }}" title="View missing fields" aria-label="View missing fields">{{ icon('help', 16) }}</button>
+      </div>
+      <span class="sep" aria-hidden="true"></span>
+      <div class="group" role="group" aria-label="Pipeline">
+        <form method="post" action="/admin/intake-review/{{ m.id }}" class="inline">{{ csrf_field() }}
+          <input type="hidden" name="action" value="reprocess">
+          <button type="submit" class="iconbtn" title="Reprocess message" aria-label="Reprocess message">{{ icon('refresh', 16) }}</button>
+        </form>
+        <form method="post" action="/admin/intake-review/{{ m.id }}" class="inline" data-confirm="Discard this inbound message?">{{ csrf_field() }}
+          <input type="hidden" name="action" value="discard">
+          <button type="submit" class="iconbtn danger" title="Discard message" aria-label="Discard message">{{ icon('trash', 16) }}</button>
+        </form>
+      </div>
+      <span class="sep" aria-hidden="true"></span>
+      <button type="button" class="iconbtn primary" data-open="dlg-create-{{ m.id }}" title="Create ticket" aria-label="Create ticket">{{ icon('pencil', 16) }}</button>
+    </div>
+  </td>
+</tr>
+{% endfor %}
+</tbody></table></div>
+
+{% for m in rows %}
+<dialog id="dlg-body-{{ m.id }}" aria-labelledby="dlg-body-{{ m.id }}-h" style="max-width:720px">
+  <h2 id="dlg-body-{{ m.id }}-h">Body · message {{ m.id }}</h2>
+  {% if m.body_masked %}<pre style="white-space:pre-wrap;max-height:24em;overflow:auto;margin:0">{{ m.body_masked }}</pre>
+  {% else %}<p class="muted">Nothing was extracted.</p>{% endif %}
+  <p class="actions"><button type="button" data-close>Close</button></p>
+</dialog>
+
+<dialog id="dlg-extracted-{{ m.id }}" aria-labelledby="dlg-extracted-{{ m.id }}-h">
+  <h2 id="dlg-extracted-{{ m.id }}-h">Extracted fields · message {{ m.id }}</h2>
+  {% if m.extracted_fields %}
+  <pre style="white-space:pre-wrap;max-height:24em;overflow:auto;margin:0">{{ m.extracted_fields | tojson(indent=2) }}</pre>
+  {% else %}<p class="muted">Nothing was extracted.</p>{% endif %}
+  <p class="actions"><button type="button" data-close>Close</button></p>
+</dialog>
+
+<dialog id="dlg-missing-{{ m.id }}" aria-labelledby="dlg-missing-{{ m.id }}-h">
+  <h2 id="dlg-missing-{{ m.id }}-h">Missing fields · message {{ m.id }}</h2>
+  {% if m.missing_fields %}
+  <ul style="margin:0;padding-left:1.2em">{% for f in m.missing_fields %}<li><code>{{ f }}</code></li>{% endfor %}</ul>
+  {% else %}<p class="muted">Nothing was extracted.</p>{% endif %}
+  <p class="actions"><button type="button" data-close>Close</button></p>
+</dialog>
+
+<dialog id="dlg-create-{{ m.id }}" aria-labelledby="dlg-create-{{ m.id }}-h">
+  <form method="post" action="/admin/intake-review/{{ m.id }}" class="stack" data-once>{{ csrf_field() }}
+    <h2 id="dlg-create-{{ m.id }}-h">Create ticket · message {{ m.id }}</h2>
+    <input type="hidden" name="action" value="create">
+    <label>Project
+      <select name="project_id" required data-create-project="{{ m.id }}">
+        <option value="">Select project</option>
+        {% for pr in create_projects %}
+        <option value="{{ pr.id }}" {% if m.project_id == pr.id %}selected{% endif %}>{{ pr.key }} · {{ pr.name }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>Ticket type
+      <select name="ticket_type_id" required data-create-types="{{ m.id }}">
+        <option value="">Select type</option>
+        {% for tt in create_types %}
+        <option value="{{ tt.id }}" data-project="{{ tt.project_id }}" {% if m.ticket_type_id == tt.id %}selected{% endif %}>{{ proj_keys.get(tt.project_id, tt.project_id) }} · {{ tt.name }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>Priority
+      <select name="priority_id">
+        <option value="">Default priority</option>
+        {% for pr in create_priorities %}
+        <option value="{{ pr.id }}" {% if m.priority_id == pr.id or (not m.priority_id and pr.is_default) %}selected{% endif %}>{{ pr.name }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>Note <input name="note" placeholder="optional note"></label>
+    <p class="actions"><button type="button" data-close>Cancel</button> <button class="primary" type="submit">Create ticket</button></p>
+  </form>
+</dialog>
+{% endfor %}
+
+{% else %}<div class="panel empty">Review queue is empty.</div>{% endif %}
+
+<h2>Assessment mismatches (portal/API tickets)</h2>
+<p class="muted" style="margin-top:-8px;margin-bottom:12px">Optional QA when <code>intake.assess_manual_tickets</code> is on: Gemini checks team, priority, and assignee on tickets created in the portal or API (not from email intake). Flags only; it does not change the ticket.</p>
+{% if assessments %}<div class="tablewrap"><table><thead><tr><th>Ticket</th><th>Title</th><th>Mismatches</th><th>Notes</th><th>When</th></tr></thead><tbody>
+{% for a in assessments %}<tr>
+  <td><a href="/tickets/{{ a.ticket_id }}">#{{ a.ticket_id }}</a></td>
+  <td>{{ a.title }}</td>
+  <td>{{ a.mismatches|join(', ') }}</td>
+  <td>{{ a.notes|join('; ') }}</td>
+  <td>{{ a.created_at|dt if a.created_at else '' }}</td>
+</tr>{% endfor %}
+</tbody></table></div>{% else %}<div class="panel empty">No assessment mismatches.</div>{% endif %}
+{% endblock %}

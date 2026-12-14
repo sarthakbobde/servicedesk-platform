@@ -1,8 +1,9 @@
-"""All 29 tables (A4): the 18 of the design plus 11 new ones."""
+"""Tables for the service desk, including auto-ticket intake (inbound_message, llm_run, intake_field_rule)."""
 from datetime import date, datetime
+from decimal import Decimal
 
 from sqlalchemy import (
-    JSON, BigInteger, Boolean, CheckConstraint, Date, DateTime, ForeignKey, Index, Integer, String, Text,
+    JSON, BigInteger, Boolean, CheckConstraint, Date, DateTime, ForeignKey, Index, Integer, Numeric, String, Text,
     UniqueConstraint, func, text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -127,6 +128,8 @@ class TicketType(Base):
     name: Mapped[str] = mapped_column(String(200))
     description: Mapped[str | None] = mapped_column(Text)
     assignment_mode: Mapped[str] = mapped_column(String(10), default="MANUAL")  # MANUAL | AUTO
+    intake_enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
+    llm_description: Mapped[str | None] = mapped_column(Text)
     is_active: Mapped[bool] = active_col()
     created_at: Mapped[datetime] = now_default()
     __table_args__ = (
@@ -243,6 +246,10 @@ class Ticket(Base):
     requester_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
     resolver_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), index=True)
     source: Mapped[str] = mapped_column(String(10))  # PORTAL | API
+    origin: Mapped[str] = mapped_column(String(12), default="MANUAL", server_default=text("'MANUAL'"))
+    inbound_message_id: Mapped[int | None] = mapped_column(ForeignKey("inbound_message.id"), index=True)
+    source_received_at: Mapped[datetime | None] = mapped_column(TS)
+    custom_fields: Mapped[dict | None] = mapped_column(JSONType)
     created_at: Mapped[datetime] = now_default()
     updated_at: Mapped[datetime] = now_default()
     completed_at: Mapped[datetime | None] = mapped_column(TS)
@@ -265,6 +272,7 @@ class Ticket(Base):
     __table_args__ = (
         UniqueConstraint("project_id", "number", name="uq_ticket_number"),
         CheckConstraint("source in ('PORTAL','API')", name="ck_ticket_source"),
+        CheckConstraint("origin in ('MANUAL','AUTOMATED')", name="ck_ticket_origin"),
     )
 
 
@@ -307,6 +315,7 @@ class TicketEvent(Base):
     visibility: Mapped[str] = mapped_column(String(10), default="PUBLIC")  # PUBLIC | INTERNAL
     reason_code: Mapped[str | None] = mapped_column(String(20))
     rule_id: Mapped[int | None] = mapped_column(ForeignKey("escalation_rule.id"))
+    inbound_message_id: Mapped[int | None] = mapped_column(ForeignKey("inbound_message.id"), index=True)
     data: Mapped[dict | None] = mapped_column(JSONType)
     created_at: Mapped[datetime] = now_default()
 
@@ -316,13 +325,21 @@ class Notification(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
     ticket_id: Mapped[int | None] = mapped_column(ForeignKey("ticket.id"))
+    inbound_message_id: Mapped[int | None] = mapped_column(ForeignKey("inbound_message.id"), index=True)
     type: Mapped[str] = mapped_column(String(30))
+    channel: Mapped[str] = mapped_column(String(10), default="IN_APP", server_default=text("'IN_APP'"))
+    to_email: Mapped[str | None] = mapped_column(String(320))
+    provider_message_id: Mapped[str | None] = mapped_column(String(300), index=True)
+    delivery_status: Mapped[str | None] = mapped_column(String(10))  # QUEUED | SENT | FAILED | BOUNCED
     subject: Mapped[str | None] = mapped_column(String(300))
     body: Mapped[str] = mapped_column(Text)
     rule_id: Mapped[int | None] = mapped_column(ForeignKey("escalation_rule.id"))
     is_read: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     created_at: Mapped[datetime] = now_default()
-    __table_args__ = (Index("ix_notification_unread", "user_id", postgresql_where=text("NOT is_read")),)
+    __table_args__ = (
+        Index("ix_notification_unread", "user_id", postgresql_where=text("NOT is_read")),
+        CheckConstraint("channel in ('IN_APP','EMAIL')", name="ck_notification_channel"),
+    )
 
 
 # ---------------------------------------------------------------- new tables (11)
@@ -465,3 +482,172 @@ class SlaAdjustment(Base):
     reason: Mapped[str | None] = mapped_column(Text)
     by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     at: Mapped[datetime] = mapped_column(TS)
+
+
+# ---------------------------------------------------------------- auto-ticket intake
+class IntakeCheckRule(Base):
+    """Configurable Gemini Decision classification rule (GLOBAL / PROJECT / TEAM)."""
+    __tablename__ = "intake_check_rule"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    scope_type: Mapped[str] = mapped_column(String(10))  # GLOBAL | PROJECT | TEAM
+    scope_id: Mapped[int | None] = mapped_column(Integer, index=True)
+    sort_order: Mapped[int] = mapped_column(Integer, default=10, server_default=text("10"))
+    code: Mapped[str] = mapped_column(String(60))
+    display_name: Mapped[str] = mapped_column(String(120))
+    decision_type: Mapped[str] = mapped_column(String(10))  # BOOL | CHOICE
+    polarity: Mapped[str] = mapped_column(String(10), default="INCLUDE", server_default=text("'INCLUDE'"))
+    allow_override: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    config_json: Mapped[dict] = mapped_column(JSONType, default=dict)
+    on_match_action: Mapped[str] = mapped_column(String(20), default="CONTINUE", server_default=text("'CONTINUE'"))
+    on_mismatch_action: Mapped[str] = mapped_column(
+        String(20), default="NEEDS_REVIEW", server_default=text("'NEEDS_REVIEW'"))
+    review_reason_code: Mapped[str | None] = mapped_column(String(40))
+    overrides_rule_id: Mapped[int | None] = mapped_column(ForeignKey("intake_check_rule.id"), index=True)
+    override_mode: Mapped[str | None] = mapped_column(String(20))
+    is_active: Mapped[bool] = active_col()
+    notes: Mapped[str | None] = mapped_column(Text)
+    created_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    updated_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = now_default()
+    updated_at: Mapped[datetime] = now_default()
+    __table_args__ = (
+        CheckConstraint("scope_type in ('GLOBAL','PROJECT','TEAM')", name="ck_check_rule_scope_type"),
+        CheckConstraint(
+            "(scope_type='GLOBAL' AND scope_id IS NULL) OR (scope_type<>'GLOBAL' AND scope_id IS NOT NULL)",
+            name="ck_check_rule_scope_id",
+        ),
+        CheckConstraint("decision_type in ('BOOL','CHOICE')", name="ck_check_rule_decision_type"),
+        CheckConstraint("polarity in ('INCLUDE','EXCLUDE')", name="ck_check_rule_polarity"),
+        CheckConstraint(
+            "on_match_action in ('CONTINUE','DISCARD','NEEDS_REVIEW','SET_FLAG')",
+            name="ck_check_rule_on_match",
+        ),
+        CheckConstraint(
+            "on_mismatch_action in ('CONTINUE','DISCARD','NEEDS_REVIEW','SET_FLAG')",
+            name="ck_check_rule_on_mismatch",
+        ),
+        CheckConstraint(
+            "override_mode is null or override_mode in "
+            "('DISABLE','REPLACE_CONFIG','REPLACE_ACTIONS','REPLACE_ALL')",
+            name="ck_check_rule_override_mode",
+        ),
+        Index("ix_intake_check_rule_scope", "scope_type", "scope_id", "is_active", "sort_order"),
+    )
+
+
+class IntakeFieldRule(Base):
+    __tablename__ = "intake_field_rule"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    ticket_type_id: Mapped[int] = mapped_column(ForeignKey("ticket_type.id"), index=True)
+    field_key: Mapped[str] = mapped_column(String(100))
+    label: Mapped[str] = mapped_column(String(200))
+    data_type: Mapped[str] = mapped_column(String(20))  # TEXT | NUMBER | DATE | BOOLEAN | ENUM
+    is_mandatory: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
+    enum_values: Mapped[list | None] = mapped_column(JSONType)
+    prompt_hint: Mapped[str | None] = mapped_column(Text)
+    sort_order: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    is_active: Mapped[bool] = active_col()
+    __table_args__ = (
+        UniqueConstraint("ticket_type_id", "field_key", name="uq_intake_field_rule"),
+        CheckConstraint("data_type in ('TEXT','NUMBER','DATE','BOOLEAN','ENUM')", name="ck_intake_field_data_type"),
+    )
+
+
+class InboundMessage(Base):
+    __tablename__ = "inbound_message"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    source: Mapped[str] = mapped_column(String(10), default="EMAIL")  # EMAIL | CHATBOT | WEBHOOK
+    external_message_id: Mapped[str | None] = mapped_column(String(300))
+    in_reply_to: Mapped[str | None] = mapped_column(String(300), index=True)
+    parent_inbound_message_id: Mapped[int | None] = mapped_column(ForeignKey("inbound_message.id"), index=True)
+    sender_email: Mapped[str | None] = mapped_column(String(320))
+    sender_display_name: Mapped[str | None] = mapped_column(String(200))
+    sender_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), index=True)
+    subject: Mapped[str | None] = mapped_column(Text)
+    body_raw: Mapped[str] = mapped_column(Text)
+    body_masked: Mapped[str] = mapped_column(Text)
+    pii_map: Mapped[dict | None] = mapped_column(JSONType)
+    payload: Mapped[dict] = mapped_column(JSONType, default=dict)
+    received_at: Mapped[datetime] = mapped_column(TS)
+    intent: Mapped[str | None] = mapped_column(String(30))
+    is_abusive: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    intent_confidence: Mapped[Decimal | None] = mapped_column(Numeric(5, 4))
+    project_id: Mapped[int | None] = mapped_column(ForeignKey("project.id"), index=True)
+    ticket_type_id: Mapped[int | None] = mapped_column(ForeignKey("ticket_type.id"), index=True)
+    priority_id: Mapped[int | None] = mapped_column(ForeignKey("priority.id"))
+    routing_confidence: Mapped[Decimal | None] = mapped_column(Numeric(5, 4))
+    extracted_fields: Mapped[dict | None] = mapped_column(JSONType)
+    fields_ok: Mapped[bool | None] = mapped_column(Boolean)
+    missing_fields: Mapped[list | None] = mapped_column(JSONType)
+    status: Mapped[str] = mapped_column(String(20), default="RECEIVED", index=True)
+    review_reason: Mapped[str | None] = mapped_column(String(40))
+    reviewed_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    reviewed_at: Mapped[datetime | None] = mapped_column(TS)
+    review_note: Mapped[str | None] = mapped_column(Text)
+    ticket_id: Mapped[int | None] = mapped_column(ForeignKey("ticket.id"), index=True)
+    assessment_flags: Mapped[dict | None] = mapped_column(JSONType)
+    classification_outcome: Mapped[str | None] = mapped_column(String(30))
+    classification_flags: Mapped[dict | None] = mapped_column(JSONType)
+    classification_trace: Mapped[list | None] = mapped_column(JSONType)
+    route_candidates: Mapped[list | None] = mapped_column(JSONType)
+    route_passed: Mapped[list | None] = mapped_column(JSONType)
+    retain_until: Mapped[date] = mapped_column(Date)
+    created_at: Mapped[datetime] = now_default()
+    __table_args__ = (
+        UniqueConstraint("source", "external_message_id", name="uq_inbound_source_ext"),
+        CheckConstraint("source in ('EMAIL','CHATBOT','WEBHOOK')", name="ck_inbound_source"),
+        CheckConstraint(
+            "status in ('RECEIVED','PROCESSING','AWAITING_INFO','DISCARDED','TICKET_CREATED',"
+            "'LINKED_TO_TICKET','NEEDS_REVIEW','FAILED')",
+            name="ck_inbound_status",
+        ),
+        CheckConstraint(
+            "intent is null or intent in ('VALID_ISSUE','SPAM','ADVERTISEMENT','PROMPT_INJECTION',"
+            "'NOISE','UNCERTAIN')",
+            name="ck_inbound_intent",
+        ),
+        CheckConstraint(
+            "review_reason is null or review_reason in ('UNCERTAIN_INTENT','ABUSIVE_VALID_INTENT',"
+            "'UNKNOWN_SENDER','ROUTING_UNRESOLVED','LOW_CONFIDENCE','LLM_FAILED','ASSESSMENT_MISMATCH',"
+            "'AMBIGUOUS_ROUTE','RULE_FAIL','NO_CANDIDATE_PASSED','CHECK_ERROR','DOMAIN_BLOCKED')",
+            name="ck_inbound_review_reason",
+        ),
+        CheckConstraint(
+            "classification_outcome is null or classification_outcome in "
+            "('CONTINUE_EXTRACT','DISCARDED','NEEDS_REVIEW','FAILED')",
+            name="ck_inbound_classification_outcome",
+        ),
+        Index("ix_inbound_status_received", "status", "received_at"),
+    )
+
+
+class LlmRun(Base):
+    __tablename__ = "llm_run"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    inbound_message_id: Mapped[int | None] = mapped_column(ForeignKey("inbound_message.id"), index=True)
+    ticket_id: Mapped[int | None] = mapped_column(ForeignKey("ticket.id"), index=True)
+    stage: Mapped[str] = mapped_column(String(30))  # CLASSIFY | ROUTE | CLASSIFY_LOCKED | CLASSIFY_TEAM_* | ...
+    model: Mapped[str] = mapped_column(String(100))
+    prompt_version: Mapped[str] = mapped_column(String(100))
+    attempt_no: Mapped[int] = mapped_column(Integer, default=1)
+    request_payload: Mapped[dict] = mapped_column(JSONType)
+    response_payload: Mapped[dict | None] = mapped_column(JSONType)
+    finish_status: Mapped[str] = mapped_column(String(20))
+    prompt_tokens: Mapped[int | None] = mapped_column(Integer)
+    completion_tokens: Mapped[int | None] = mapped_column(Integer)
+    latency_ms: Mapped[int | None] = mapped_column(Integer)
+    error_text: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = now_default()
+    retain_until: Mapped[date] = mapped_column(Date)
+    __table_args__ = (
+        UniqueConstraint("inbound_message_id", "stage", "attempt_no", name="uq_llm_run_attempt"),
+        CheckConstraint(
+            "stage in ('CLASSIFY','EXTRACT','ASSESS','ROUTE','CLASSIFY_LOCKED') "
+            "or stage like 'CLASSIFY_TEAM_%'",
+            name="ck_llm_run_stage",
+        ),
+        CheckConstraint(
+            "finish_status in ('SUCCESS','INVALID_JSON','TIMEOUT','RATE_LIMITED','PROVIDER_ERROR','SAFETY_BLOCKED')",
+            name="ck_llm_run_finish",
+        ),
+    )

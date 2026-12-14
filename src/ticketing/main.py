@@ -10,6 +10,9 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from .errors import AppError
 
 log = logging.getLogger("ticketing")
+# Defense in depth: never print full httpx request URLs (keys must not be in query strings either).
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 
 
 def _wants_html(request: Request) -> bool:

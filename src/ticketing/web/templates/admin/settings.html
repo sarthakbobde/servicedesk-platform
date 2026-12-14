@@ -9,7 +9,8 @@
 <div class="tablewrap"><table><thead><tr><th>Key</th><th>Meaning</th><th>Scope</th><th>Default</th><th>Current</th><th>Last changed</th></tr></thead><tbody>
 {% for s in rows %}<tr><td><code>{{ s.key }}</code></td><td>{{ s.meaning }}</td><td>{{ s.scope }}</td><td>{{ s.default }}</td>
 <td>{% if s.type == 'bool' %}<input type="hidden" name="present:{{ s.key }}" value="1"><label><input type="checkbox" name="s:{{ s.key }}" value="true" {% if s.value %}checked{% endif %}> on</label>
-{% else %}<label class="sr" for="g-{{ s.key }}">{{ s.key }}</label><input id="g-{{ s.key }}" name="s:{{ s.key }}" value="{{ s.value }}" {% if s.min is not none %}type="number" min="{{ s.min }}" max="{{ s.max }}"{% endif %} style="width:9em">{% if s.min is not none %} <span class="muted">{{ s.min }}–{{ s.max }}</span>{% endif %}{% endif %}</td>
+{% elif s.type == 'str' and s.key.endswith('_context') %}<label class="sr" for="g-{{ s.key }}">{{ s.key }}</label><textarea id="g-{{ s.key }}" name="s:{{ s.key }}" rows="3" placeholder="Optional text for the LLM (org name, products, SLA notes...)">{{ s.value or '' }}</textarea>
+{% else %}<label class="sr" for="g-{{ s.key }}">{{ s.key }}</label><input id="g-{{ s.key }}" name="s:{{ s.key }}" value="{{ s.value }}" {% if s.min is not none %}type="number" min="{{ s.min }}" max="{{ s.max }}"{% endif %} style="width:9em" placeholder="{% if s.value is none or s.value == '' %}optional{% endif %}">{% if s.min is not none %} <span class="muted">{{ s.min }}-{{ s.max }}</span>{% endif %}{% endif %}</td>
 <td>{% if s.updated_at %}{{ names.get(s.updated_by, '') }} {{ s.updated_at|dt }}{% else %}<span class="muted">never</span>{% endif %}</td></tr>{% endfor %}
 </tbody></table></div>
 <p><button class="primary" type="submit">Save settings</button></p></form>

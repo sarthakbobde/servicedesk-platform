@@ -27,7 +27,9 @@ uv run python -m ticketing.seed
 ```
 
 ```bash
+#any one command
 uv run uvicorn ticketing.main:app --reload
+python.exe -m uvicorn ticketing.main:app --reload
 ```
 
 ```bash

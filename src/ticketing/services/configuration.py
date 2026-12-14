@@ -106,6 +106,12 @@ def update_ticket_type(db: Session, p: Principal, type_id, data: dict) -> Ticket
             tt.assignment_mode = data["assignment_mode"]
     if "description" in data:
         tt.description = text_field(fields, data, "description", 2000, required=False)
+    if "llm_description" in data:
+        tt.llm_description = text_field(fields, data, "llm_description", 2000, required=False)
+    if "intake_enabled" in data:
+        v = bool_field(fields, data, "intake_enabled")
+        if v is not None:
+            tt.intake_enabled = v
     if "is_active" in data:
         v = bool_field(fields, data, "is_active")
         if v is not None:

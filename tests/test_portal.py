@@ -170,6 +170,7 @@ ALL_SCREENS = ["/", "/account", "/tickets/new", "/tickets", "/tickets/{t}", "/wo
                "/admin/statuses", "/admin/calendars", "/admin/calendars/{c}", "/admin/sla-policies",
                "/admin/sla-policies?missing=1", "/admin/sla-policies/{s}", "/admin/notification-channels",
                "/admin/notification-templates", "/admin/notification-templates?edit=1", "/admin/settings",
+               "/admin/intake-fields", "/admin/intake-checks", "/admin/intake-review",
                "/admin/audit"]
 
 
@@ -313,3 +314,17 @@ def test_admin_forms_round_trip(f, new_client, world):
     r = c.post("/admin/ticket-types", data={"csrf": tok, "name": "Access", "team_id": d.team.id,
                                             "assignment_mode": "AUTO"}, follow_redirects=True)
     assert "Ticket type created" in r.text
+    page = c.get("/admin/intake-checks").text
+    assert "Intake checks" in page and "Allow global override" in page
+    tok = csrf(page)
+    r = c.post("/admin/intake-checks", data={
+        "csrf": tok, "scope_type": "GLOBAL", "code": "portal_bool", "display_name": "Portal bool",
+        "decision_type": "BOOL", "polarity": "INCLUDE", "allow_override": "false", "sort_order": "90",
+        "on_match_action": "CONTINUE", "on_mismatch_action": "CONTINUE",
+        "config_json": '{"instructions":"Portal test?"}',
+    }, follow_redirects=True)
+    assert "Check rule created" in r.text
+    assert "portal_bool" in r.text
+    r = c.post("/admin/intake-checks/allow-override", data={"csrf": tok, "enabled": "false"},
+               follow_redirects=True)
+    assert "Allow global override saved" in r.text

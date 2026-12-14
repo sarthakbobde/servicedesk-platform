@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .. import clock, worktime
+from .. import clock, settings, worktime
 from ..api import serialize as S
 from ..api.deps import TxRoute, get_db
 from ..errors import AppError
@@ -13,6 +13,7 @@ from ..models import Calendar, NotificationChannel, Organization, Priority, Proj
 from ..permissions import Principal
 from ..services import channels, escalation, notify, operations, sla, structure as st
 from ..services import configuration as cfg
+from ..services import intake_admin
 from .portal import back, check_csrf, err_text, page, shell, web_principal
 
 router = APIRouter(prefix="/admin", route_class=TxRoute, include_in_schema=False)
@@ -337,9 +338,11 @@ def ticket_types(request: Request, p: Principal = Depends(web_principal), db: Se
     ids = p.admin_project_ids()
     teams = [(t, db.get(Project, t.project_id)) for t in db.scalars(select(Team).where(Team.is_active.is_(True)))
              if ids is None or t.project_id in ids]
-    return page("admin/ticket_types.html", shell(request, p, db, rows=rows, teams=teams,
-                                                 team_names={t.id: t.name for t in db.scalars(select(Team))},
-                                                 proj_keys={x.id: x.key for x in db.scalars(select(Project))}))
+    return page("admin/ticket_types.html", shell(
+        request, p, db, rows=rows, teams=teams,
+        team_names={t.id: t.name for t in db.scalars(select(Team))},
+        proj_keys={x.id: x.key for x in db.scalars(select(Project))},
+    ))
 
 
 @router.post("/ticket-types")
@@ -354,11 +357,13 @@ async def ticket_type_create(request: Request, p: Principal = Depends(web_princi
 @router.post("/ticket-types/{tid}")
 async def ticket_type_update(tid: int, request: Request, p: Principal = Depends(web_principal)):
     form = await check_csrf(request, p)
-    data = {k: form[k] for k in ("name", "assignment_mode", "description") if k in form}
+    data = {k: form[k] for k in ("name", "assignment_mode", "description", "llm_description") if k in form}
     if form.get("team_id"):
         data["team_id"] = int(form["team_id"])
     if "is_active" in form:
         data["is_active"] = tri(form["is_active"])
+    if "intake_enabled" in form:
+        data["intake_enabled"] = tri(form["intake_enabled"])
     return await run(request, p, lambda: cfg.update_ticket_type(request.state.db, p, tid, data),
                      "/admin/ticket-types", "Ticket type saved. The change applies to new tickets only.")
 
@@ -680,3 +685,205 @@ def audit_page(request: Request, p: Principal = Depends(web_principal), db: Sess
                                d(qp.get("from")), d(qp.get("to")), int(qp.get("page") or 1), 50)
     names = S.user_names(db, [r.actor_id for r in rows])
     return page("admin/audit.html", shell(request, p, db, rows=rows, meta=meta, names=names, q=dict(qp)))
+
+
+# ================================================================ Auto-ticket intake admin
+def _intake_fields_next(tid: int, team_id: str | None = None) -> str:
+    url = f"/admin/intake-fields?type_id={tid}"
+    if team_id and str(team_id).isdigit():
+        url += f"&team_id={team_id}"
+    return url
+
+
+@router.get("/intake-fields")
+def intake_fields_page(request: Request, p: Principal = Depends(web_principal), db: Session = Depends(get_db)):
+    need(p.any_admin())
+    types, _ = cfg.list_ticket_types(db, p, None, None, 1, 100)
+    ids = p.admin_project_ids()
+    teams = [(t, db.get(Project, t.project_id)) for t in db.scalars(select(Team).where(Team.is_active.is_(True)))
+             if ids is None or t.project_id in ids]
+    team_raw = request.query_params.get("team_id") or ""
+    selected_team = int(team_raw) if team_raw.isdigit() else None
+    if selected_team is not None:
+        types = [t for t in types if t.team_id == selected_team]
+    tid_raw = request.query_params.get("type_id") or ""
+    selected = int(tid_raw) if tid_raw.isdigit() else None
+    fields_type = None
+    rules = []
+    if selected and any(t.id == selected for t in types):
+        try:
+            fields_type = cfg.get_ticket_type(db, p, selected)
+            rules = intake_admin.list_rules(db, p, fields_type.id)
+        except AppError:
+            fields_type, rules, selected = None, [], None
+    elif selected:
+        selected = None
+    return page("admin/intake_fields.html", shell(
+        request, p, db, types=types, teams=teams, selected=selected, selected_team=selected_team,
+        fields_type=fields_type, rules=rules,
+        proj_keys={x.id: x.key for x in db.scalars(select(Project))},
+    ))
+
+
+@router.post("/intake-fields")
+async def intake_fields_create(request: Request, p: Principal = Depends(web_principal), db: Session = Depends(get_db)):
+    form = await check_csrf(request, p)
+    tid = int(form.get("ticket_type_id") or 0)
+    data = {k: form.get(k) for k in ("field_key", "label", "data_type", "prompt_hint", "sort_order", "enum_values")}
+    data["is_mandatory"] = tri(form.get("is_mandatory"))
+    if data["is_mandatory"] is None:
+        data["is_mandatory"] = True
+    return await run(request, p, lambda: intake_admin.create_rule(db, p, tid, data),
+                     _intake_fields_next(tid, form.get("team_id")), "Field rule created.")
+
+
+@router.post("/intake-fields/{rid}")
+async def intake_fields_update(rid: int, request: Request, p: Principal = Depends(web_principal),
+                               db: Session = Depends(get_db)):
+    from ..models import IntakeFieldRule
+    form = await check_csrf(request, p)
+    data = {k: form[k] for k in ("label", "data_type", "prompt_hint", "sort_order", "enum_values") if k in form}
+    if "is_mandatory" in form:
+        data["is_mandatory"] = tri(form["is_mandatory"])
+    if "is_active" in form:
+        data["is_active"] = tri(form["is_active"])
+    rule = db.get(IntakeFieldRule, rid)
+    tid = rule.ticket_type_id if rule else 0
+    return await run(request, p, lambda: intake_admin.update_rule(db, p, rid, data),
+                     _intake_fields_next(tid, form.get("team_id")), "Field rule saved.")
+
+
+def _intake_checks_next(scope: str, scope_id: str | None = None) -> str:
+    url = f"/admin/intake-checks?scope={scope or 'GLOBAL'}"
+    if scope_id and str(scope_id).isdigit():
+        url += f"&scope_id={scope_id}"
+    return url
+
+
+@router.get("/intake-checks")
+def intake_checks_page(request: Request, p: Principal = Depends(web_principal), db: Session = Depends(get_db)):
+    need(p.any_admin())
+    scope = (request.query_params.get("scope") or "GLOBAL").upper()
+    if scope not in ("GLOBAL", "PROJECT", "TEAM"):
+        scope = "GLOBAL"
+    sid_raw = request.query_params.get("scope_id") or ""
+    scope_id = int(sid_raw) if sid_raw.isdigit() else None
+    ids = p.admin_project_ids()
+    projects = list(db.scalars(
+        select(Project).where(Project.is_active.is_(True)).order_by(Project.key)
+        if ids is None else
+        select(Project).where(Project.is_active.is_(True), Project.id.in_(ids or {-1})).order_by(Project.key)
+    ))
+    teams = [(t, db.get(Project, t.project_id)) for t in db.scalars(select(Team).where(Team.is_active.is_(True)))
+             if ids is None or t.project_id in ids]
+    rules = []
+    if scope == "GLOBAL":
+        rules = intake_admin.list_check_rules(db, p, scope_type="GLOBAL")
+    elif scope_id is not None:
+        rules = intake_admin.list_check_rules(db, p, scope_type=scope, scope_id=scope_id)
+    project_override_global = False
+    if scope == "PROJECT" and scope_id is not None:
+        project_override_global = bool(settings.get(db, "intake.override_global", scope_id))
+    return page("admin/intake_checks.html", shell(
+        request, p, db, scope=scope, scope_id=scope_id, rules=rules, projects=projects, teams=teams,
+        allow_global_override=bool(settings.get(db, "intake.allow_global_override")),
+        classification_engine=settings.get(db, "intake.classification_engine"),
+        project_override_global=project_override_global,
+    ))
+
+
+@router.post("/intake-checks")
+async def intake_checks_create(request: Request, p: Principal = Depends(web_principal), db: Session = Depends(get_db)):
+    form = await check_csrf(request, p)
+    data = {k: form.get(k) for k in (
+        "scope_type", "scope_id", "code", "display_name", "decision_type", "polarity", "sort_order",
+        "on_match_action", "on_mismatch_action", "review_reason_code", "notes", "config_json",
+        "overrides_rule_id", "override_mode",
+    )}
+    data["allow_override"] = tri(form.get("allow_override"))
+    if data["allow_override"] is None:
+        data["allow_override"] = False
+    return await run(request, p, lambda: intake_admin.create_check_rule(db, p, data),
+                     _intake_checks_next(form.get("scope_type") or "GLOBAL", form.get("scope_id")),
+                     "Check rule created.")
+
+
+@router.post("/intake-checks/allow-override")
+async def intake_checks_allow_override(request: Request, p: Principal = Depends(web_principal),
+                                       db: Session = Depends(get_db)):
+    form = await check_csrf(request, p)
+    enabled = bool(tri(form.get("enabled")))
+    return await run(request, p, lambda: intake_admin.set_allow_global_override(db, p, enabled),
+                     "/admin/intake-checks", "Allow global override saved.")
+
+
+@router.post("/intake-checks/project-override")
+async def intake_checks_project_override(request: Request, p: Principal = Depends(web_principal),
+                                         db: Session = Depends(get_db)):
+    form = await check_csrf(request, p)
+    pid = int(form.get("project_id") or 0)
+    enabled = bool(tri(form.get("enabled")))
+    return await run(request, p, lambda: intake_admin.set_project_override_global(db, p, pid, enabled),
+                     _intake_checks_next("PROJECT", str(pid)), "Project override saved.")
+
+
+@router.post("/intake-checks/{rid}")
+async def intake_checks_update(rid: int, request: Request, p: Principal = Depends(web_principal),
+                               db: Session = Depends(get_db)):
+    from ..models import IntakeCheckRule
+    form = await check_csrf(request, p)
+    data = {k: form[k] for k in (
+        "display_name", "decision_type", "polarity", "sort_order", "on_match_action",
+        "on_mismatch_action", "review_reason_code", "notes", "config_json", "override_mode",
+    ) if k in form}
+    if "allow_override" in form:
+        data["allow_override"] = tri(form["allow_override"])
+    if "is_active" in form:
+        data["is_active"] = tri(form["is_active"])
+    rule = db.get(IntakeCheckRule, rid)
+    scope = rule.scope_type if rule else "GLOBAL"
+    scope_id = str(rule.scope_id) if rule and rule.scope_id is not None else None
+    return await run(request, p, lambda: intake_admin.update_check_rule(db, p, rid, data),
+                     _intake_checks_next(scope, scope_id), "Check rule saved.")
+
+
+@router.get("/intake-review")
+def intake_review_page(request: Request, p: Principal = Depends(web_principal), db: Session = Depends(get_db)):
+    need(p.any_admin() or bool(p.teams()))
+    rows, meta = intake_admin.list_review_queue(db, p, int(request.query_params.get("page") or 1), 50)
+    assessments = intake_admin.list_assessment_mismatches(db, p, 30)
+    counts = {}
+    try:
+        counts = intake_admin.status_counts(db, p)
+    except AppError:
+        counts = {}
+    proj_ids = p.admin_project_ids()
+    projects = list(db.scalars(
+        select(Project).where(Project.is_active.is_(True)).order_by(Project.key)
+        if proj_ids is None else
+        select(Project).where(Project.is_active.is_(True), Project.id.in_(proj_ids or {-1})).order_by(Project.key)
+    ))
+    type_q = select(TicketType).where(TicketType.is_active.is_(True))
+    if proj_ids is not None:
+        type_q = type_q.where(TicketType.project_id.in_(proj_ids or {-1}))
+    ticket_types = list(db.scalars(type_q.order_by(TicketType.project_id, TicketType.name)))
+    priorities = cfg.list_priorities(db, active_only=True)
+    return page("admin/intake_review.html", shell(
+        request, p, db, rows=rows, meta=meta, assessments=assessments, counts=counts,
+        create_projects=projects, create_types=ticket_types, create_priorities=priorities,
+        proj_keys={x.id: x.key for x in projects},
+    ))
+
+
+@router.post("/intake-review/{mid}")
+async def intake_review_dispose(mid: int, request: Request, p: Principal = Depends(web_principal),
+                                db: Session = Depends(get_db)):
+    form = await check_csrf(request, p)
+    action = form.get("action") or "discard"
+    note = form.get("note")
+    overrides = {}
+    for k in ("project_id", "ticket_type_id", "priority_id"):
+        if form.get(k):
+            overrides[k] = form.get(k)
+    return await run(request, p, lambda: intake_admin.dispose(db, p, mid, action, note, overrides),
+                     "/admin/intake-review", f"Review action '{action}' saved.")

@@ -43,6 +43,21 @@ REGISTRY: dict[str, Spec] = {s.key: s for s in [
     Spec("product_user.api_access", bool, "project", True, "Products may call the API"),
     Spec("product_user.portal_access", bool, "project", False, "Product users may sign in to the portal"),
     Spec("product_user.can_set_priority", bool, "project", False, "Product users may choose priority"),
+    Spec("intake.system_user_id", int, "global", 0, "User id used as requester for automated tickets", 0, 10_000_000),
+    Spec("intake.project_allowlist", str, "global", "", "Comma-separated project ids the mailbox may raise into"),
+    Spec("intake.intent_confidence_floor", str, "global", "0.70", "Below this intent confidence goes to review"),
+    Spec("intake.routing_confidence_floor", str, "global", "0.70", "Below this routing confidence goes to review"),
+    Spec("intake.message_retain_days", int, "global", 30, "Days to retain inbound messages before purge", 1, 3650),
+    Spec("intake.llm_retain_days", int, "global", 30, "Days to retain llm_run payloads before purge", 1, 3650),
+    Spec("intake.org_context", str, "global", "", "Org/SLA context injected into the extraction prompt"),
+    Spec("intake.assess_manual_tickets", bool, "global", False, "Assess portal/API tickets for routing QA"),
+    Spec("intake.classification_engine", str, "global", "LEGACY_HARDCODED",
+         "LEGACY_HARDCODED | HYBRID | CONFIG_RULES",
+         choices=("LEGACY_HARDCODED", "HYBRID", "CONFIG_RULES")),
+    Spec("intake.allow_global_override", bool, "global", True,
+         "Admin master: allow projects to override deferred global checks"),
+    Spec("intake.override_global", bool, "project", False,
+         "When global allow is on, use overridden deferred globals for this project"),
 ]}
 
 INTERNAL_KEYS = {"system.worker_last_run"}  # written by the worker, not user settings

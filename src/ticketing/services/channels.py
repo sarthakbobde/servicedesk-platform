@@ -84,13 +84,16 @@ class EmailChannel(Channel):
     }
     smtp_factory = smtplib.SMTP  # replaced in tests
 
-    def send(self, subject, body, recipient):
-        if recipient is None or not recipient.email:
+    def send(self, subject, body, recipient, to_email: str | None = None, message_id: str | None = None):
+        dest = to_email or (recipient.email if recipient else None)
+        if not dest:
             raise DeliveryError("recipient has no email address")
         msg = EmailMessage()
         msg["From"] = self.settings["from_address"]
-        msg["To"] = recipient.email
+        msg["To"] = dest
         msg["Subject"] = subject or "Ticket notification"
+        if message_id:
+            msg["Message-ID"] = message_id
         msg.set_content(body)
         try:
             with self.smtp_factory(self.settings["host"], int(self.settings.get("port", 587)),
@@ -102,6 +105,7 @@ class EmailChannel(Channel):
                 smtp.send_message(msg)
         except (OSError, smtplib.SMTPException) as e:
             raise DeliveryError(f"SMTP: {e}") from e
+        return message_id
 
 
 class ChatWebhookChannel(Channel):
@@ -157,12 +161,18 @@ def deliver_outbox(db: Session, limit: int = 200) -> dict:
         ob.attempts += 1
         try:
             with db.begin_nested():
-                adapter(ch).send(ob.subject, ob.body, recipient)
+                to_email = n.to_email if n else None
+                mid = n.provider_message_id if n else None
+                adapter(ch).send(ob.subject, ob.body, recipient, to_email=to_email, message_id=mid)
             ob.status, ob.sent_at, ob.last_error = "SENT", now, None
+            if n and n.channel == "EMAIL":
+                n.delivery_status = "SENT"
             sent += 1
         except Exception as e:  # never blocks the ticket; retried with back-off
             ob.last_error = str(e)[:1000] or type(e).__name__
             ch.last_failure_at, ch.last_failure_text = now, ob.last_error
+            if n and n.channel == "EMAIL":
+                n.delivery_status = "FAILED" if ob.attempts >= retry_max else "QUEUED"
             if ob.attempts >= retry_max:
                 ob.status = "FAILED"
                 failed += 1

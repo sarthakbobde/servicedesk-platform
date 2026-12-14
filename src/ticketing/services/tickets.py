@@ -81,10 +81,11 @@ def raise_fields(fields):
 def add_event(db: Session, t: Ticket, type_: str, actor_id: int | None, from_status: str | None = None,
               to_status: str | None = None, note_text: str | None = None, note_public: bool = False,
               visibility: str = "PUBLIC", reason_code: str | None = None, rule_id: int | None = None,
-              data: dict | None = None) -> TicketEvent:
+              data: dict | None = None, inbound_message_id: int | None = None) -> TicketEvent:
     ev = TicketEvent(ticket_id=t.id, type=type_, actor_id=actor_id or None, from_status=from_status,
                      to_status=to_status, note=note_text, note_public=note_public, visibility=visibility,
-                     reason_code=reason_code, rule_id=rule_id, data=data, created_at=clock.now())
+                     reason_code=reason_code, rule_id=rule_id, data=data,
+                     inbound_message_id=inbound_message_id, created_at=clock.now())
     db.add(ev)
     return ev
 
@@ -288,7 +289,9 @@ def caller_key(p: Principal) -> str:
 
 
 def create_ticket(db: Session, p: Principal, data: dict, source: str,
-                  idempotency_key: str | None = None) -> tuple[Ticket, bool]:
+                  idempotency_key: str | None = None, *, origin: str = "MANUAL",
+                  inbound_message_id: int | None = None, custom_fields: dict | None = None,
+                  source_received_at=None, skip_assess: bool = False) -> tuple[Ticket, bool]:
     """Returns (ticket, created). A repeated Idempotency-Key with the same body returns the original."""
     if idempotency_key:
         idempotency_key = idempotency_key.strip()[:200]
@@ -358,18 +361,27 @@ def create_ticket(db: Session, p: Principal, data: dict, source: str,
     locked = db.scalar(select(Project).where(Project.id == proj.id).with_for_update())
     locked.ticket_seq += 1
     now = clock.now()
+    if origin not in ("MANUAL", "AUTOMATED"):
+        origin = "MANUAL"
     t = Ticket(project_id=proj.id, number=locked.ticket_seq, type_id=tt.id, team_id=team.id, priority_id=prio.id,
                status_code=NEW, title=title, description=str(desc).strip(), requester_id=p.id, source=source,
-               created_at=now, updated_at=now, sla_cycle=1)
+               origin=origin, inbound_message_id=inbound_message_id, custom_fields=custom_fields,
+               source_received_at=source_received_at, created_at=now, updated_at=now, sla_cycle=1)
     db.add(t)
     db.flush()
     if idempotency_key:
         db.add(IdempotencyKey(caller=caller_key(p), key=idempotency_key, request_hash=_request_hash(data),
                               ticket_id=t.id, created_at=now))
-    add_event(db, t, "created", p.id, None, NEW, data={"source": source})
+    add_event(db, t, "created", p.id, None, NEW, data={"source": source, "origin": origin},
+              inbound_message_id=inbound_message_id)
     notify.notify(db, "ACKNOWLEDGEMENT", t, [t.requester_id])  # sent even when raised by self (F3.8)
     sla.on_created(db, t)
     routing.try_auto_route(db, t)
+    if origin == "MANUAL" and not skip_assess:
+        from . import jobs
+        from .. import settings as settings_mod
+        if settings_mod.get(db, "intake.assess_manual_tickets"):
+            jobs.enqueue(db, "assess_ticket", {"ticket_id": t.id}, dedupe_key=f"assess:{t.id}")
     db.flush()
     return t, True
 

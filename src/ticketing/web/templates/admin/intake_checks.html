@@ -1,0 +1,158 @@
+{% extends "base.html" %}
+{% from "macros.html" import csrf_field, active_toggle with context %}
+{% block title %}Intake checks{% endblock %}
+{% block crumbs %}Admin / Intake checks{% endblock %}
+{% block content %}
+<div class="page-head"><div>
+  <h1>Intake checks</h1>
+  <p class="muted">Gemini Decision rules (BOOL / CHOICE). Locked rules run first; deferred rules run per type/team candidate after the route filter.</p>
+</div></div>
+
+<form method="post" action="/admin/intake-checks/allow-override" class="row filters">{{ csrf_field() }}
+  <label class="muted">Allow global override
+    <select name="enabled">
+      <option value="true" {% if allow_global_override %}selected{% endif %}>Yes</option>
+      <option value="false" {% if not allow_global_override %}selected{% endif %}>No</option>
+    </select>
+  </label>
+  <button type="submit">Save</button>
+  <span class="muted">Engine: {{ classification_engine }} (change under Settings)</span>
+</form>
+
+<form method="get" action="/admin/intake-checks" class="row filters">
+  <label>Scope
+    <select name="scope" onchange="this.form.submit()">
+      <option value="GLOBAL" {% if scope=='GLOBAL' %}selected{% endif %}>GLOBAL</option>
+      <option value="PROJECT" {% if scope=='PROJECT' %}selected{% endif %}>PROJECT</option>
+      <option value="TEAM" {% if scope=='TEAM' %}selected{% endif %}>TEAM</option>
+    </select>
+  </label>
+  {% if scope=='PROJECT' %}
+  <label>Project
+    <select name="scope_id" onchange="this.form.submit()">
+      <option value="">Select</option>
+      {% for pr in projects %}
+      <option value="{{ pr.id }}" {% if scope_id==pr.id %}selected{% endif %}>{{ pr.key }} · {{ pr.name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  {% elif scope=='TEAM' %}
+  <label>Team
+    <select name="scope_id" onchange="this.form.submit()">
+      <option value="">Select</option>
+      {% for tm, pr in teams %}
+      <option value="{{ tm.id }}" {% if scope_id==tm.id %}selected{% endif %}>{{ pr.key }} · {{ tm.name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  {% endif %}
+</form>
+
+{% if scope=='PROJECT' and scope_id %}
+<form method="post" action="/admin/intake-checks/project-override" class="row filters">{{ csrf_field() }}
+  <input type="hidden" name="project_id" value="{{ scope_id }}">
+  <label>Override deferred globals for this project
+    <select name="enabled">
+      <option value="true" {% if project_override_global %}selected{% endif %}>Yes</option>
+      <option value="false" {% if not project_override_global %}selected{% endif %}>No</option>
+    </select>
+  </label>
+  <button type="submit">Save</button>
+  {% if not allow_global_override %}<span class="muted">Master allow is No - local override is ignored.</span>{% endif %}
+</form>
+{% endif %}
+
+{% if scope=='GLOBAL' or scope_id %}
+<form method="post" action="/admin/intake-checks" class="panel stack">{{ csrf_field() }}
+  <input type="hidden" name="scope_type" value="{{ scope }}">
+  {% if scope_id %}<input type="hidden" name="scope_id" value="{{ scope_id }}">{% endif %}
+  <div class="row filters">
+    <label>Code <input name="code" required placeholder="intent"></label>
+    <label>Display name <input name="display_name" required placeholder="Intent"></label>
+    <label>Decision type
+      <select name="decision_type"><option>CHOICE</option><option>BOOL</option></select>
+    </label>
+    <label>Polarity
+      <select name="polarity"><option>INCLUDE</option><option>EXCLUDE</option></select>
+    </label>
+    <label>Sort <input name="sort_order" type="number" value="10" style="width:4em"></label>
+    {% if scope=='GLOBAL' %}
+    <label>Allow override
+      <select name="allow_override"><option value="false">No</option><option value="true">Yes</option></select>
+    </label>
+    {% endif %}
+    <label>On match
+      <select name="on_match_action"><option>CONTINUE</option><option>DISCARD</option><option>NEEDS_REVIEW</option><option>SET_FLAG</option></select>
+    </label>
+    <label>On mismatch
+      <select name="on_mismatch_action"><option>NEEDS_REVIEW</option><option>DISCARD</option><option>CONTINUE</option><option>SET_FLAG</option></select>
+    </label>
+    <label>Review reason <input name="review_reason_code" placeholder="RULE_FAIL"></label>
+  </div>
+  <label>Config JSON
+    <textarea name="config_json" rows="5" placeholder='{"instructions":"...","pass_choices":["valid_issue"]}'></textarea>
+  </label>
+  {% if scope!='GLOBAL' %}
+  <div class="row filters">
+    <label>Overrides global rule id <input name="overrides_rule_id" type="number" placeholder="optional"></label>
+    <label>Override mode
+      <select name="override_mode">
+        <option value="">(local rule)</option>
+        <option>DISABLE</option>
+        <option>REPLACE_CONFIG</option>
+        <option>REPLACE_ACTIONS</option>
+        <option>REPLACE_ALL</option>
+      </select>
+    </label>
+  </div>
+  {% endif %}
+  <button class="primary" type="submit">Add rule</button>
+</form>
+{% endif %}
+
+{% if rules %}
+{% for r in rules %}<form id="check{{ r.id }}" method="post" action="/admin/intake-checks/{{ r.id }}">{{ csrf_field() }}</form>{% endfor %}
+<div class="tablewrap"><table><thead><tr>
+  <th>#</th><th>Code</th><th>Type</th><th>Polarity</th><th>Allow override</th>
+  <th>On match / mismatch</th><th>Active</th><th>Edit</th>
+</tr></thead><tbody>
+{% for r in rules %}<tr>
+  <td><input form="check{{ r.id }}" name="sort_order" type="number" value="{{ r.sort_order }}" style="width:4em" aria-label="Sort"></td>
+  <td><strong>{{ r.code }}</strong><div class="muted">{{ r.display_name }}</div>
+    {% if r.overrides_rule_id %}<div class="muted">overrides #{{ r.overrides_rule_id }} ({{ r.override_mode }})</div>{% endif %}
+  </td>
+  <td>{{ r.decision_type }}</td>
+  <td>{{ r.polarity }}</td>
+  <td>{% if r.scope_type=='GLOBAL' and not r.overrides_rule_id %}
+    <select form="check{{ r.id }}" name="allow_override" aria-label="Allow override">
+      <option value="false" {% if not r.allow_override %}selected{% endif %}>No</option>
+      <option value="true" {% if r.allow_override %}selected{% endif %}>Yes</option>
+    </select>
+  {% else %}-{% endif %}</td>
+  <td>
+    <select form="check{{ r.id }}" name="on_match_action" aria-label="On match">{% for a in ['CONTINUE','DISCARD','NEEDS_REVIEW','SET_FLAG'] %}<option {% if r.on_match_action==a %}selected{% endif %}>{{ a }}</option>{% endfor %}</select>
+    /
+    <select form="check{{ r.id }}" name="on_mismatch_action" aria-label="On mismatch">{% for a in ['CONTINUE','DISCARD','NEEDS_REVIEW','SET_FLAG'] %}<option {% if r.on_mismatch_action==a %}selected{% endif %}>{{ a }}</option>{% endfor %}</select>
+  </td>
+  <td>{{ 'yes' if r.is_active else 'no' }}</td>
+  <td>
+    <input form="check{{ r.id }}" name="display_name" value="{{ r.display_name }}" size="14" aria-label="Display name">
+    <select form="check{{ r.id }}" name="decision_type" aria-label="Decision type">
+      <option {% if r.decision_type=='CHOICE' %}selected{% endif %}>CHOICE</option>
+      <option {% if r.decision_type=='BOOL' %}selected{% endif %}>BOOL</option>
+    </select>
+    <select form="check{{ r.id }}" name="polarity" aria-label="Polarity">
+      <option {% if r.polarity=='INCLUDE' %}selected{% endif %}>INCLUDE</option>
+      <option {% if r.polarity=='EXCLUDE' %}selected{% endif %}>EXCLUDE</option>
+    </select>
+    <button form="check{{ r.id }}" type="submit">Save</button>
+    {{ active_toggle('/admin/intake-checks/' ~ r.id, r.is_active, r.code) }}
+  </td>
+</tr>{% endfor %}
+</tbody></table></div>
+{% elif scope=='GLOBAL' or scope_id %}
+<div class="panel empty">No check rules in this scope yet.</div>
+{% else %}
+<div class="panel empty">Select a project or team.</div>
+{% endif %}
+{% endblock %}

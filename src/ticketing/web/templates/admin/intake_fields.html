@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+{% from "macros.html" import csrf_field, active_toggle with context %}
+{% block title %}Intake fields{% endblock %}
+{% block crumbs %}Admin / Intake fields{% endblock %}
+{% block content %}
+<div class="page-head"><div><h1>Intake fields{% if fields_type %} · {{ proj_keys.get(fields_type.project_id, fields_type.project_id) }} · {{ fields_type.name }}{% endif %}</h1>
+<p class="muted">Mandatory and optional fields extracted from inbound email for this type.
+  {% if fields_type %}Intake is currently <strong>{{ 'on' if fields_type.intake_enabled else 'off' }}</strong>.{% endif %}</p></div></div>
+
+<form method="get" action="/admin/intake-fields" class="row filters">
+  <label>Owning team
+    <select name="team_id" onchange="this.form.submit()">
+      <option value="">All teams</option>
+      {% for tm, pr in teams %}
+      <option value="{{ tm.id }}" {% if selected_team == tm.id %}selected{% endif %}>{{ pr.key }} · {{ tm.name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>Ticket type
+    <select name="type_id" onchange="this.form.submit()">
+      <option value="">Select a type</option>
+      {% for t in types %}
+      <option value="{{ t.id }}" {% if selected == t.id %}selected{% endif %}>{{ proj_keys.get(t.project_id, t.project_id) }} · {{ t.name }}{% if not t.intake_enabled %} (intake off){% endif %}</option>
+      {% endfor %}
+    </select>
+  </label>
+</form>
+
+{% if fields_type %}
+<form method="post" action="/admin/intake-fields" class="row filters">{{ csrf_field() }}
+  <input type="hidden" name="ticket_type_id" value="{{ fields_type.id }}">
+  {% if selected_team %}<input type="hidden" name="team_id" value="{{ selected_team }}">{% endif %}
+  <label>Key <input name="field_key" required placeholder="asset_tag"></label>
+  <label>Label <input name="label" required placeholder="Asset tag"></label>
+  <label>Type <select name="data_type"><option>TEXT</option><option>NUMBER</option><option>DATE</option><option>BOOLEAN</option><option>ENUM</option></select></label>
+  <label>Mandatory <select name="is_mandatory"><option value="true">yes</option><option value="false">no</option></select></label>
+  <label>Sort <input name="sort_order" type="number" value="0" style="width:4em"></label>
+  <label>Enum values <input name="enum_values" placeholder="a,b,c"></label>
+  <label>Prompt hint <input name="prompt_hint"></label>
+  <button class="primary" type="submit">Add rule</button>
+</form>
+
+{% if rules %}
+{% for r in rules %}<form id="rule{{ r.id }}" method="post" action="/admin/intake-fields/{{ r.id }}">{{ csrf_field() }}
+  {% if selected_team %}<input type="hidden" name="team_id" value="{{ selected_team }}">{% endif %}
+</form>{% endfor %}
+<div class="tablewrap"><table><thead><tr>
+  <th>Key</th><th>Label</th><th>Type</th><th>Mandatory</th><th>Sort</th><th>Active</th>
+  <th>Edit label</th><th>Edit type</th><th>Edit mandatory</th><th>Edit sort</th><th>Prompt hint</th><th>Actions</th>
+</tr></thead><tbody>
+{% for r in rules %}<tr>
+  <td>{{ r.field_key }}</td>
+  <td>{{ r.label }}</td>
+  <td>{{ r.data_type }}</td>
+  <td>{{ 'yes' if r.is_mandatory else 'no' }}</td>
+  <td>{{ r.sort_order }}</td>
+  <td>{{ 'yes' if r.is_active else 'no' }}</td>
+  <td><input form="rule{{ r.id }}" name="label" value="{{ r.label }}" size="12" aria-label="Edit label"></td>
+  <td><select form="rule{{ r.id }}" name="data_type" aria-label="Edit type">{% for d in ['TEXT','NUMBER','DATE','BOOLEAN','ENUM'] %}<option {% if r.data_type==d %}selected{% endif %}>{{ d }}</option>{% endfor %}</select></td>
+  <td><select form="rule{{ r.id }}" name="is_mandatory" aria-label="Edit mandatory"><option value="true" {% if r.is_mandatory %}selected{% endif %}>yes</option><option value="false" {% if not r.is_mandatory %}selected{% endif %}>no</option></select></td>
+  <td><input form="rule{{ r.id }}" name="sort_order" type="number" value="{{ r.sort_order }}" style="width:4em" aria-label="Edit sort"></td>
+  <td><input form="rule{{ r.id }}" name="prompt_hint" value="{{ r.prompt_hint or '' }}" size="16" aria-label="Prompt hint"></td>
+  <td><button form="rule{{ r.id }}" type="submit">Save</button> {{ active_toggle('/admin/intake-fields/' ~ r.id, r.is_active, r.field_key) }}</td>
+</tr>{% endfor %}
+</tbody></table></div>
+{% else %}<div class="panel empty">No field rules for this type yet.</div>{% endif %}
+
+{% elif types %}<div class="panel empty">Select a ticket type to manage its intake fields.</div>
+{% else %}<div class="panel empty">{% if selected_team %}No ticket types for this owning team.{% else %}Create a ticket type first.{% endif %}</div>{% endif %}
+{% endblock %}
